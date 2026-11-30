@@ -21,7 +21,7 @@ gamedepth/data.py      Datensätze laden, Augmentierung
 gamedepth/model.py     U-Net mit ResNet-18-Encoder (14,4 Mio. Parameter)
 gamedepth/losses.py    skaleninvarianter Log-Verlust + Kanten-Term
 gamedepth/metrics.py   AbsRel, RMSE, δ1 und Handtest
-gamedepth/display.py   Aussehen der Live-Demo (Beschriftung, Farbskala, Anleitung)
+gamedepth/display.py   Aussehen der Live-Demo (Bilder, Glasschilder, Anleitung, Farbskala)
 train.py               Training
 evaluate.py            Auswertung eines Netzes mit Beispielbildern
 analyze.py             Vergleich mit Depth Anything V2 und Test „unten im Bild = näher“
@@ -31,6 +31,8 @@ start_demo.bat         Live-Demo unter Windows per Doppelklick starten
 camera_test.py         misst, wie viele Bilder/s die Webcam bei welcher Einstellung liefert
 webcam_test.py         Test mit echten Webcam-Fotos (Hand vorne/hinten)
 speed_test.py          Größe und Geschwindigkeit: eigenes Netz gegen Depth Anything V2 Small
+fonts/                 Schrift der Live-Demo (GameDepth Sans, aus Mona Sans, OFL-Lizenz)
+tools/build_fonts.py   erzeugt die Schrift in fonts/ aus Mona Sans
 notebooks/gamedepth_colab.ipynb   alles Schritt für Schritt auf Google Colab
 ```
 
@@ -82,7 +84,7 @@ python live_demo.py --checkpoints rhd.pt mix.pt gta.pt --da2
 
 Unter Windows startet ein Doppelklick auf `start_demo.bat` dasselbe im Vollbild (Netze als `rhd.pt`, `mix.pt`, `gta.pt` im Ordner; fehlende werden übersprungen).
 
-Die Anzeige ist für Besucher ohne Vorwissen gemacht: links „Mein Netz – auf Spieldaten trainiert“, rechts „State of the Art – Depth Anything V2“, über beiden groß die Rechenzeit pro Bild (beim eigenen Netz mit „… × schneller“). Oben stehen die Frage „Wie weit ist deine Hand weg?“, die Farbskala (hell = nah, dunkel = fern) und klein das Kamerabild, unten die Anleitung in zwei Schritten. Besucher halten die Hand vor den Körper (sie wird heller) und dann hinter den Körper auf Hüfthöhe – dort irrt sich das eigene Netz oft, Depth Anything nicht (siehe Ergebnisse). Gezeichnet wird immer in Fenster- bzw. Bildschirmgröße, dadurch wird nichts verzerrt; ganz unten rechts stehen klein die Bilder pro Sekunde.
+Die Anzeige ist für Besucher ohne Vorwissen gemacht: zwei große Tiefenbilder, links „Mein Netz – auf Spieldaten trainiert“, rechts „State of the Art – Depth Anything V2“. Name und Rechenzeit pro Bild (beim eigenen Netz mit „… × schneller“) stehen als Milchglas-Schilder auf den Bildern. Oben die Frage „Wie weit ist deine Hand weg?“ und klein das Kamerabild mit „Live“, unten drei Schritte für Besucher und die Farbskala (hell = nah, dunkel = fern). Die einzige Farbe auf dem Bildschirm ist Tiefe; die Schrift (aus Mona Sans, freie Lizenz) liegt in `fonts/`, damit die Demo auf jedem Rechner gleich aussieht. Besucher halten eine Hand vor den Körper (sie wird heller) und dann neben der Hüfte weit nach hinten – dort irrt sich das eigene Netz oft, Depth Anything nicht (siehe Ergebnisse). Gezeichnet wird in Fenster- bzw. Bildschirmgröße, dadurch wird nichts verzerrt.
 
 Tasten: `1`/`2`/`3` eigenes Netz wechseln, `d` Depth Anything ein/aus (dann steht das Kamerabild groß neben dem eigenen Netz), `k` Kamerabild ein/aus, `f` Vollbild, `s` Bildschirmfoto, `q` oder `Esc` beenden. `--offline` lädt Depth Anything nur aus dem Zwischenspeicher (einmal vorher mit Internet starten). Eine externe USB-Webcam wählt man mit `--camera 1`.
 

@@ -1,11 +1,25 @@
 """Anzeige der Live-Demo: wie der Bildschirm aussieht.
 
-Links das eigene Netz („Mein Netz – auf Spieldaten trainiert“), rechts Depth Anything V2 als Vergleich
-(„State of the Art“), über beiden groß die Rechenzeit pro Bild. Oben die Frage, die Farbskala und klein
-das Kamerabild, unten die Anleitung für Besucher. Gezeichnet wird in genau der Größe des Fensters bzw.
-Bildschirms (alle Maße sind für 1920 × 1080 angegeben und werden umgerechnet), dadurch wird nichts
-verzerrt. live_demo.py liefert pro Bild nur die Kamera- und Tiefenbilder und die Zahlen.
+Zwei große Tiefenbilder nebeneinander – links das eigene Netz („Mein Netz, auf Spieldaten trainiert“),
+rechts Depth Anything V2 („State of the Art“). Name und Rechenzeit stehen als Milchglas-Schilder direkt
+auf den Bildern, damit die Bilder so groß wie möglich sein können. Oben die Frage und klein das
+Kamerabild mit „Live“, unten die Anleitung in drei Schritten und die Farbskala.
+
+Gestaltungsregeln:
+  * Die einzige Farbe ist Tiefe (Farbskala „inferno“: hell = nah, dunkel = fern). Alles andere ist weiß
+    bzw. grau auf sehr dunklem Violett – dem fernen Ende derselben Skala. Einzige Ausnahme: der rote
+    Live-Punkt.
+  * Nach der Frage ist die Rechenzeit der größte Text: Sie ist das Argument für das kleine Netz.
+  * Eine Schrift (GameDepth Sans, aus Mona Sans) in drei Breiten: breit für die Frage, normal für Text,
+    schmal mit gleich breiten Ziffern für Zahlen.
+  * Rundungen sind konzentrisch: Bildecke 32 = Abstand 16 + Schildecke 16.
+
+Gezeichnet wird in genau der Größe des Fensters bzw. Bildschirms (alle Maße gelten für 1920 × 1080 und
+werden umgerechnet), dadurch wird nichts verzerrt. Feste Teile werden einmal vorgezeichnet; pro Bild
+kommen nur die Bilder, die Glasschilder und die Zahlen dazu (wenige Millisekunden).
 """
+import math
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -16,308 +30,364 @@ from PIL import Image, ImageDraw, ImageFont
 
 # ---------------------------------------------------------------- Texte
 TITLE = "Wie weit ist deine Hand weg?"
-SUBTITLE = {1: "Ein KI-Netz schätzt aus einem einzigen Kamerabild, wie weit alles entfernt ist.",
-            2: "Zwei KI-Netze schätzen aus einem einzigen Kamerabild, wie weit alles entfernt ist."}
-STEPS = ("Hand vor den Körper – sie sollte heller werden.",
-         "Hand hinter den Körper, auf Hüfthöhe – sie sollte dunkler werden.")
-OWN_DATA = {  # Dateiname des Netzes -> Trainingsdaten (für die Beschriftung)
-    "rhd": "41.000 gerenderte Bilder",
-    "mix": "52.000 gerenderte Bilder (Blender + GTA V)",
+SUBTITLE = {1: "Ein KI-Netz schätzt es live aus einem einzigen Kamerabild.",
+            2: "Zwei KI-Netze schätzen es live aus einem einzigen Kamerabild."}
+STEPS = {1: ("Halte eine Hand vor deinen Körper.", "Dann neben der Hüfte weit nach hinten.",
+             "Merkt das Netz den Unterschied?"),
+         2: ("Halte eine Hand vor deinen Körper.", "Dann neben der Hüfte weit nach hinten.",
+             "Welches Netz merkt den Unterschied?")}
+CREDIT = "GameDepth, Maurice Tay, Hochschule Düsseldorf"
+OWN_DATA = {  # Dateiname des Netzes -> Trainingsdaten
+    "rhd": "41.000 Bilder",
+    "mix": "52.000 Bilder aus Blender und GTA V",
     "gta": "11.000 Bilder aus GTA V",
 }
-REF_DATA = "62 Mio. echte Fotos"  # Depth Anything V2 Small, laut Model Card
 
 
 class Panel(NamedTuple):
-    """Ein großes Bild mit Beschriftung darüber."""
-    title: str       # groß, z. B. „Mein Netz“
-    subtitle: str    # in der Akzentfarbe, z. B. „auf Spieldaten trainiert“
-    facts: str       # klein und grau, z. B. „41.000 gerenderte Bilder · 14 Mio. Parameter“
-    accent: tuple    # Farbe (RGB) des Strichs links neben der Beschriftung
-    timed: bool      # Rechenzeit pro Bild anzeigen
+    """Ein großes Bild mit Namensschild oben links."""
+    title: str       # z. B. „Mein Netz“
+    subtitle: str    # z. B. „auf Spieldaten trainiert, 41.000 Bilder“
+    timed: bool      # Rechenzeit pro Bild oben rechts anzeigen
 
 
-# ---------------------------------------------------------------- Aussehen
-ASPECT = 5 / 4                      # Seitenverhältnis der Bilder (wie die Netz-Eingabe 320 × 256)
-BG = (16, 17, 20)                   # Farben als RGB
-CARD = (32, 34, 39)
-TEXT = (242, 242, 244)
-MUTED = (158, 162, 170)
-FAINT = (96, 100, 108)
-OWN = (255, 168, 38)                # warmes Orange: mein Netz
-REF = (96, 178, 255)                # kühles Blau: State of the Art
-CAM = (190, 194, 200)
-SS = 2                              # Text und Formen doppelt so groß zeichnen, dann verkleinern (glatte Kanten)
-FONTS = {
-    "regular": ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
-                "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"],
-    "semibold": ["C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf",
-                 "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
-                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
-    "bold": ["C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf",
-             "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-             "/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
+def own_panel(name):
+    data = OWN_DATA.get(name)
+    return Panel("Mein Netz", f"auf Spieldaten trainiert, {data}" if data else "auf Spieldaten trainiert", True)
+
+
+def ref_panel():
+    return Panel("State of the Art", "Depth Anything V2, 62 Mio. echte Fotos", True)
+
+
+CAM_PANEL = Panel("Kamerabild", "das sieht die Kamera", False)
+
+# ---------------------------------------------------------------- Farben (RGB)
+INK = (14, 11, 21)              # Hintergrund: das ferne Ende der Farbskala
+TILE = (22, 18, 31)             # Bildfläche, solange noch kein Bild da ist
+LINE = (44, 39, 54)             # Haarlinie um Bilder und Farbskala
+TEXT = (244, 241, 248)
+MUTED = (160, 153, 176)
+FAINT = (92, 86, 104)
+ON_GLASS = (214, 208, 224)      # zweite Zeile auf Milchglas
+LIVE = (255, 77, 94)            # roter Live-Punkt
+
+# ---------------------------------------------------------------- Maße (Pixel bei 1920 × 1080)
+ASPECT = 5 / 4                  # Seitenverhältnis der Bilder (wie die Netz-Eingabe 320 × 256)
+MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 72, 56, 46
+HEAD, GAP_HEAD, GAP_FOOT, FOOT, GAP = 116, 34, 30, 40, 28
+RADIUS, INSET, GLASS_R, GLASS_H = 32, 16, 16, 104   # Bildecke = Abstand + Schildecke (konzentrisch)
+THUMB_R, PILL_INSET, PILL_H = 20, 7, 26             # Kamerabild: 20 = 7 + 13 (halbe Kapselhöhe)
+CAP = 0.72                      # Höhe von Großbuchstaben und Ziffern im Verhältnis zur Schriftgröße
+TITLE_SIZE, TITLE_BASE = 58, 54  # Frage: Schriftgröße und Grundlinie unter der Oberkante
+SS = 2                          # Text und Formen doppelt so groß zeichnen, dann verkleinern (glatte Kanten)
+
+FONT_DIR = Path(__file__).resolve().parent.parent / "fonts"
+FONTS = {  # Rolle -> mitgelieferte Schrift, danach Ersatz aus dem System
+    "text": ["GameDepthSans-Regular.ttf", "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
+    "medium": ["GameDepthSans-Medium.ttf", "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/arial.ttf",
+               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
+    "semibold": ["GameDepthSans-SemiBold.ttf", "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/arialbd.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+    "display": ["GameDepthSans-WideSemiBold.ttf", "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+    "numbers": ["GameDepthSans-Numbers.ttf", "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/arialbd.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
 }
 
 
+# ---------------------------------------------------------------- Schrift
 @lru_cache(maxsize=512)
-def font(weight, size):
-    for path in FONTS[weight]:
-        if Path(path).exists():
-            return ImageFont.truetype(path, max(int(size), 6))
-    return ImageFont.load_default(size=max(int(size), 6))
+def font(role, size):
+    size = max(int(round(size)), 6)
+    for name in FONTS[role]:
+        path = Path(name) if "/" in name else FONT_DIR / name
+        if path.exists():
+            return ImageFont.truetype(str(path), size)
+    return ImageFont.load_default(size=size)
 
 
-def bgr(rgb):
-    return rgb[::-1]
+@lru_cache(maxsize=1024)
+def width(text, role, size):
+    return font(role, size * SS).getlength(text) / SS
 
 
-def to_bgr(img):
-    return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+def fit(text, role, size, max_w):
+    """Schriftgröße, bei der der Text höchstens max_w breit ist."""
+    while size > 8 and width(text, role, size) > max_w:
+        size *= 0.97
+    return size
 
 
-@lru_cache(maxsize=256)
-def text_image(text, weight, size, color, bg=BG):
-    """Text als kleines Bild (BGR) und Abstand Oberkante -> Grundlinie, für Zahlen, die sich ändern."""
-    f = font(weight, size * SS)
+@lru_cache(maxsize=512)
+def text_mask(text, role, size):
+    """Deckkraft (0..1) eines Textes und Abstand Oberkante -> Grundlinie, zum Einblenden pro Bild."""
+    f = font(role, size * SS)
     ascent, descent = f.getmetrics()
-    w = int(f.getlength(text)) + 2 * SS
-    img = Image.new("RGB", (w, ascent + descent), bg)
-    ImageDraw.Draw(img).text((SS, ascent), text, font=f, fill=color, anchor="ls")
-    small = img.resize((max(w // SS, 1), max((ascent + descent) // SS, 1)), Image.LANCZOS)
-    return to_bgr(small), ascent / SS
+    w = int(math.ceil((f.getlength(text) + 2 * SS) / SS)) * SS
+    h = int(math.ceil((ascent + descent) / SS)) * SS
+    img = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(img).text((SS, ascent), text, font=f, fill=255, anchor="ls")
+    return np.asarray(img.resize((w // SS, h // SS), Image.LANCZOS), np.float32)[..., None] / 255.0, ascent / SS
+
+
+# ---------------------------------------------------------------- Bausteine
+def bgr(rgb):
+    return np.array(rgb[::-1], np.float32)
+
+
+def blend(canvas, mask, x, y, color):
+    """Farbe mit Deckkraft mask bei (x, y) einblenden."""
+    h, w = mask.shape[:2]
+    x, y = int(round(x)), int(round(y))
+    x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, canvas.shape[1]), min(y + h, canvas.shape[0])
+    if x1 > x0 and y1 > y0:
+        m = mask[y0 - y:y1 - y, x0 - x:x1 - x]
+        canvas[y0:y1, x0:x1] = canvas[y0:y1, x0:x1].astype(np.float32) * (1 - m) + bgr(color) * m
+
+
+def write(canvas, text, role, size, x, baseline, color, align="left"):
+    """Text mit Grundlinie bei baseline schreiben; gibt die Breite zurück."""
+    mask, ascent = text_mask(text, role, round(size, 1))
+    if align == "right":
+        x -= mask.shape[1]
+    blend(canvas, mask, x, baseline - ascent, color)
+    return mask.shape[1]
 
 
 @lru_cache(maxsize=64)
-def pill_image(text, size, color, fill, bg=BG):
-    """Text in einer abgerundeten Kapsel (z. B. „4× schneller“)."""
-    f = font("bold", size * SS)
-    pad_x, pad_y = int(size * 0.55 * SS), int(size * 0.28 * SS)
-    ascent, descent = f.getmetrics()
-    w = int(f.getlength(text)) + 2 * pad_x
-    h = ascent + descent + 2 * pad_y - int(descent * 0.6)
-    img = Image.new("RGB", (w, h), bg)
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=fill)
-    d.text((w / 2, h / 2), text, font=f, fill=color, anchor="mm")
-    return to_bgr(img.resize((max(w // SS, 1), max(h // SS, 1)), Image.LANCZOS))
+def shape_masks(w, h, r):
+    """Form eines Glasschilds (abgerundet), sein feiner Rand (oben heller) und der Lichtschimmer oben."""
+    k = 4
+    fill, ring = Image.new("L", (w * k, h * k), 0), Image.new("L", (w * k, h * k), 0)
+    ImageDraw.Draw(fill).rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k, fill=255)
+    ImageDraw.Draw(ring).rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k, outline=255, width=k)
+    shape = np.asarray(fill.resize((w, h), Image.LANCZOS), np.float32)[..., None] / 255.0
+    edge = np.asarray(ring.resize((w, h), Image.LANCZOS), np.float32)[..., None] / 255.0
+    edge *= np.linspace(0.30, 0.10, h, dtype=np.float32)[:, None, None]
+    sheen = np.clip(1 - np.linspace(0, 1, h, dtype=np.float32) / 0.55, 0, 1)[:, None, None] * 0.06
+    return shape, edge, sheen
 
 
 @lru_cache(maxsize=16)
 def corner_alpha(r):
-    """Deckkraft einer abgerundeten Ecke (oben links), 1 = Bild, 0 = Hintergrund."""
+    """Deckkraft einer abgerundeten Ecke (oben links): 1 = Bild, 0 = Hintergrund."""
     big = Image.new("L", (r * 4, r * 4), 0)
     ImageDraw.Draw(big).ellipse((0, 0, r * 8, r * 8), fill=255)
-    return np.asarray(big.resize((r, r), Image.LANCZOS), dtype=np.float32)[..., None] / 255.0
+    return np.asarray(big.resize((r, r), Image.LANCZOS), np.float32)[..., None] / 255.0
 
 
-def round_corners(canvas, x, y, w, h, r, bg=BG):
-    """Ecken eines eingefügten Bildes abrunden (nur die vier kleinen Eckstücke werden neu gerechnet)."""
-    if r < 2:
-        return
+@lru_cache(maxsize=8)
+def dot_mask(d):
+    big = Image.new("L", (d * 4, d * 4), 0)
+    ImageDraw.Draw(big).ellipse((0, 0, d * 4 - 1, d * 4 - 1), fill=255)
+    return np.asarray(big.resize((d, d), Image.LANCZOS), np.float32)[..., None] / 255.0
+
+
+def paste_rounded(out, static, img, x, y, r):
+    """Bild einsetzen und Ecken abrunden; außerhalb der Rundung bleibt der vorgezeichnete Grund stehen."""
+    h, w = img.shape[:2]
+    out[y:y + h, x:x + w] = img
     a = corner_alpha(r)
-    back = np.array(bgr(bg), np.float32)
     for ys, xs, aa in ((slice(y, y + r), slice(x, x + r), a),
                        (slice(y, y + r), slice(x + w - r, x + w), a[:, ::-1]),
                        (slice(y + h - r, y + h), slice(x, x + r), a[::-1]),
                        (slice(y + h - r, y + h), slice(x + w - r, x + w), a[::-1, ::-1])):
-        patch = canvas[ys, xs].astype(np.float32)
-        canvas[ys, xs] = (patch * aa + back * (1 - aa)).astype(np.uint8)
+        out[ys, xs] = (out[ys, xs] * aa + static[ys, xs] * (1 - aa)).astype(np.uint8)
 
 
-def paste(canvas, img, x, y):
-    h, w = img.shape[:2]
-    x, y = int(round(x)), int(round(y))
-    x0, y0 = max(x, 0), max(y, 0)
-    x1, y1 = min(x + w, canvas.shape[1]), min(y + h, canvas.shape[0])
-    if x1 > x0 and y1 > y0:
-        canvas[y0:y1, x0:x1] = img[y0 - y:y1 - y, x0 - x:x1 - x]
+def glass(out, x, y, w, h, r):
+    """Milchglas aus dem Bild darunter: stark weichgezeichnet, abgedunkelt, oben ein Hauch Licht, feiner
+    heller Rand. Gibt die Fläche (float32) zurück; Text kommt darauf, dann setzt place() sie ein."""
+    roi = out[y:y + h, x:x + w]
+    small = cv2.resize(roi, (max(w // 12, 2), max(h // 12, 2)), interpolation=cv2.INTER_AREA)
+    g = cv2.resize(cv2.GaussianBlur(small, (0, 0), 1.0), (w, h), interpolation=cv2.INTER_LINEAR)
+    g = g.astype(np.float32) * 0.36 + bgr(INK) * 0.64
+    _, edge, sheen = shape_masks(w, h, r)
+    g += (255 - g) * sheen
+    return g * (1 - edge) + 255 * edge
 
 
+def place(out, g, x, y, r):
+    h, w = g.shape[:2]
+    shape = shape_masks(w, h, r)[0]
+    roi = out[y:y + h, x:x + w]
+    roi[:] = (roi * (1 - shape) + g * shape).astype(np.uint8)
+
+
+# ---------------------------------------------------------------- Bildschirm
 class Screen:
-    """Zeichnet die Anzeige in einer festen Größe (Fenster bzw. Bildschirm).
-
-    Alles, was sich nicht ändert (Überschrift, Beschriftungen, Farbskala, Anleitung), wird einmal beim
-    Anlegen gezeichnet. Pro Bild kommen nur noch die Kamera- und Tiefenbilder und die Zahlen dazu –
-    das kostet wenige Millisekunden."""
+    """Zeichnet die Anzeige in einer festen Größe (Fenster bzw. Bildschirm)."""
 
     def __init__(self, size, panels, thumb):
         self.W, self.H = size
         self.panels, self.thumb = panels, thumb
-        s = self.s = min(self.W / 1920, self.H / 1080)   # alle Maße sind für 1920 × 1080 angegeben
+        s = self.s = min(self.W / 1920, self.H / 1080)   # Maßstab gegenüber 1920 × 1080
         n = len(panels)
-        margin, head, cap, foot = 40 * s, 112 * s, 120 * s, 58 * s
-        gap_v, gap_h = 24 * s, 40 * s
-        avail_w = self.W - 2 * margin
-        avail_h = self.H - 2 * margin - head - cap - foot - 2 * gap_v
-        pw = min((avail_w - (n - 1) * gap_h) / n, avail_h * ASPECT)
+        avail_w = self.W - 2 * MARGIN_X * s
+        avail_h = self.H - (MARGIN_TOP + MARGIN_BOTTOM + HEAD + GAP_HEAD + GAP_FOOT + FOOT) * s
+        pw = min((avail_w - (n - 1) * GAP * s) / n, avail_h * ASPECT)
         self.pw, self.ph = int(pw), int(pw / ASPECT)
-        block_w = n * self.pw + (n - 1) * gap_h
-        self.x0 = int((self.W - block_w) / 2)
-        self.x1 = self.x0 + int(block_w)
-        # Überschrift und Anleitung nutzen mindestens 80 % der Breite, auch wenn nur ein Bild zu sehen ist
-        frame_w = max(block_w, 0.8 * avail_w)
-        self.hx0 = int((self.W - frame_w) / 2)
-        self.hx1 = self.hx0 + int(frame_w)
-        total_h = head + gap_v + cap + self.ph + gap_v + foot
-        self.y0 = int(max(margin, (self.H - total_h) / 2))
-        self.head_h, self.cap_h, self.foot_h = head, cap, foot
-        self.cap_y = self.y0 + head + gap_v
-        self.py = int(self.cap_y + cap)
-        self.px = [int(self.x0 + i * (self.pw + gap_h)) for i in range(n)]
-        self.radius = max(int(14 * s), 2)
-        th = int(head)
-        self.thumb_box = (self.hx1 - int(th * ASPECT), self.y0, int(th * ASPECT), th) if thumb else None
+        block_w = n * self.pw + (n - 1) * GAP * s
+        self.px = [int((self.W - block_w) / 2 + i * (self.pw + GAP * s)) for i in range(n)]
+        frame_w = max(block_w, 0.82 * avail_w)          # Kopf und Fuß breiter, wenn nur ein Bild da ist
+        self.left = int((self.W - frame_w) / 2)
+        self.right = self.left + int(frame_w)
+        total = (HEAD + GAP_HEAD + GAP_FOOT + FOOT) * s + self.ph
+        self.top = int(MARGIN_TOP * s + max(0, (self.H - (MARGIN_TOP + MARGIN_BOTTOM) * s - total) / 2))
+        self.py = int(self.top + (HEAD + GAP_HEAD) * s)
+        self.foot_y = self.py + self.ph + GAP_FOOT * s + FOOT * s / 2   # Mitte der Fußzeile
+        self.radius, self.inset, self.glass_r = int(RADIUS * s), int(INSET * s), int(GLASS_R * s)
+        # Kamerabild: oben bündig mit den Großbuchstaben der Frage, unten mit dem Kopfbereich
+        ty = int(self.top + (TITLE_BASE - CAP * TITLE_SIZE) * s)
+        th = int(self.top + HEAD * s) - ty
+        self.thumb_box = (self.right - int(th * ASPECT), ty, int(th * ASPECT), th) if thumb else None
+        self.nets = min(max(sum(p.timed for p in panels), 1), 2)
         self.static = self._draw_static()
-        self.chip, self.chip_alpha = self._camera_chip() if thumb else (None, None)
+        self.tags = [self._name_layout(p) for p in panels]
 
-    # ------------------------------------------------ einmal zeichnen
+    # ------------------------------------------------ einmal: alles, was sich nicht bewegt
     def _draw_static(self):
         s, W, H = self.s, self.W, self.H
-        img = Image.new("RGB", (W * SS, H * SS), BG)
+        img = Image.new("RGB", (W * SS, H * SS), INK)
         d = ImageDraw.Draw(img)
 
         def P(v):
             return int(round(v * SS))
 
-        def text(x, y, t, weight, size, fill, anchor="ls", max_w=None):
-            size = fit(t, weight, size, max_w)
-            d.text((P(x), P(y)), t, font=font(weight, size * SS), fill=fill, anchor=anchor)
-            return font(weight, size * SS).getlength(t) / SS
+        def text(x, y, t, role, size, fill, anchor="ls"):
+            d.text((P(x), P(y)), t, font=font(role, size * SS), fill=fill, anchor=anchor)
 
-        def fit(t, weight, size, max_w):
-            while max_w and size > 8 and font(weight, size * SS).getlength(t) / SS > max_w:
-                size -= 1
-            return size
+        # Kopf: Frage und Erklärung links (Kamerabild rechts kommt pro Bild)
+        room = (self.thumb_box[0] - 48 * s if self.thumb else self.right) - self.left
+        text(self.left, self.top + TITLE_BASE * s, TITLE, "display", fit(TITLE, "display", TITLE_SIZE * s, room), TEXT)
+        sub = SUBTITLE[self.nets]
+        text(self.left, self.top + 98 * s, sub, "text", fit(sub, "text", 25 * s, room), MUTED)
 
-        # Überschrift links, Farbskala und Kamerabild rechts
-        right = self.thumb_box[0] - 40 * s if self.thumb else self.hx1
-        legend_w = self._legend(img, d, P, right, self.y0 + self.head_h / 2, s)
-        text_w = right - legend_w - 48 * s - self.hx0
-        text(self.hx0, self.y0 + 50 * s, TITLE, "bold", 52 * s, TEXT, max_w=text_w)
-        nets = min(max(sum(p.timed for p in self.panels), 1), 2)
-        text(self.hx0, self.y0 + 94 * s, SUBTITLE[nets], "regular", 25 * s, MUTED, max_w=text_w)
+        # Bildflächen mit Haarlinie knapp außerhalb (die Bilder decken die Fläche später ab)
+        boxes = [(x, self.py, self.pw, self.ph, self.radius) for x in self.px]
         if self.thumb:
-            x, y, w, h = self.thumb_box
-            d.rounded_rectangle((P(x), P(y), P(x + w), P(y + h)), radius=P(self.radius), fill=CARD)
+            boxes.append((*self.thumb_box, int(THUMB_R * s)))
+        for x, y, w, h, r in boxes:
+            d.rounded_rectangle((P(x - 1), P(y - 1), P(x + w + 1) - 1, P(y + h + 1) - 1), radius=P(r + 1),
+                                fill=TILE, outline=LINE, width=SS)
 
-        # Beschriftung über jedem Bild
-        for px, panel in zip(self.px, self.panels):
-            cy = self.cap_y
-            d.rounded_rectangle((P(px), P(cy + 8 * s), P(px + 6 * s), P(cy + 98 * s)),
-                                radius=P(3 * s), fill=panel.accent)
-            tx = px + 24 * s
-            time_w = 230 * s if panel.timed else 0
-            max_w = self.pw - 24 * s - time_w
-            text(tx, cy + 40 * s, panel.title, "bold", 38 * s, TEXT, max_w=max_w)
-            text(tx, cy + 74 * s, panel.subtitle, "semibold", 25 * s, panel.accent, max_w=max_w)
-            text(tx, cy + 101 * s, panel.facts, "regular", 19 * s, MUTED, max_w=self.pw - 24 * s)
-            if panel.timed:
-                text(px + self.pw, cy + 74 * s, "Rechenzeit pro Bild", "regular", 19 * s, MUTED, anchor="rs")
-            d.rounded_rectangle((P(px), P(self.py), P(px + self.pw), P(self.py + self.ph)),
-                                radius=P(self.radius), fill=CARD)
+        # Fuß: drei Schritte links, Farbskala rechts
+        legend_w = self._legend(img, d, P)
+        steps = STEPS[self.nets]
+        size, gap_in, gap_out = 23 * s, 12 * s, 40 * s
 
-        # Anleitung unten, mittig
-        fy = self.py + self.ph + 24 * s + 38 * s
-        size = 27 * s
-        lead = "Probier's aus:"
-        parts = [(lead, "bold", TEXT)] + [(t, "regular", TEXT) for t in STEPS]
-        widths = [font(wt, size * SS).getlength(t) / SS for t, wt, _ in parts]
-        circle, gap = 36 * s, 34 * s
-        total = sum(widths) + 2 * (circle + 12 * s) + 2 * gap
-        while total > self.hx1 - self.hx0 and size > 10:   # zu breit: kleiner schreiben
-            size -= 1
-            widths = [font(wt, size * SS).getlength(t) / SS for t, wt, _ in parts]
-            circle = 36 * s * size / (27 * s)
-            total = sum(widths) + 2 * (circle + 12 * s) + 2 * gap
-        x = (self.hx0 + self.hx1 - total) / 2
-        text(x, fy, lead, "bold", size, TEXT)
-        x += widths[0] + gap
-        for i, (t, w) in enumerate(zip(STEPS, widths[1:])):
-            cy = fy - size * 0.36
-            d.ellipse((P(x), P(cy - circle / 2), P(x + circle), P(cy + circle / 2)), fill=OWN)
-            d.text((P(x + circle / 2), P(cy)), str(i + 1), font=font("bold", size * 0.8 * SS), fill=BG, anchor="mm")
-            x += circle + 12 * s
-            text(x, fy, t, "regular", size, TEXT)
-            x += w + gap
-        small = img.resize((W, H), Image.LANCZOS)
-        return to_bgr(small)
+        def row_width(sz):
+            disc = 30 * s * sz / (23 * s)
+            return sum(width(t, "text", sz) for t in steps) + len(steps) * (disc + gap_in) + (len(steps) - 1) * gap_out
 
-    def _legend(self, img, d, P, right, cy, s):
-        """Farbskala in einer Zeile, rechtsbündig bei right: „nah [hell … dunkel] fern“. Gibt die Breite zurück."""
-        f = font("semibold", 22 * s * SS)
-        near_w, far_w = f.getlength("nah") / SS, f.getlength("fern") / SS
-        bar_w, bar_h, gap = 230 * s, 16 * s, 14 * s
-        x = right - (near_w + gap + bar_w + gap + far_w)
+        while row_width(size) > self.right - self.left - legend_w - 56 * s and size > 9:
+            size *= 0.97
+        disc, x, cy = 30 * s * size / (23 * s), self.left, self.foot_y
+        for i, t in enumerate(steps):
+            d.ellipse((P(x), P(cy - disc / 2), P(x + disc), P(cy + disc / 2)), outline=MUTED,
+                      width=max(int(1.5 * s * SS), 1))
+            text(x + disc / 2, cy, str(i + 1), "semibold", size * 0.78, TEXT, anchor="mm")
+            x += disc + gap_in
+            text(x, cy + CAP * size / 2, t, "text", size, TEXT)
+            x += width(t, "text", size) + gap_out
+
+        # ganz unten, sehr leise: wer das gebaut hat (Bilder/s rechts kommen pro Bild)
+        text(self.left, H - 14 * s, CREDIT, "text", 14 * s, FAINT)
+        return cv2.cvtColor(np.asarray(img.resize((W, H), Image.LANCZOS)), cv2.COLOR_RGB2BGR)
+
+    def _legend(self, img, d, P):
+        """Farbskala „nah [hell … dunkel] fern“, rechtsbündig in der Fußzeile. Gibt die Breite zurück."""
+        s, cy, size = self.s, self.foot_y, 21 * self.s
+        near_w, far_w = width("nah", "medium", size), width("fern", "medium", size)
+        bar_w, bar_h, gap = 240 * s, 10 * s, 14 * s
+        x = self.right - (near_w + gap + bar_w + gap + far_w)
+        f = font("medium", size * SS)
         d.text((P(x), P(cy)), "nah", font=f, fill=TEXT, anchor="lm")
         bx, by = x + near_w + gap, cy - bar_h / 2
         ramp = np.linspace(255, 0, max(P(bar_w), 2)).astype(np.uint8)[None].repeat(max(P(bar_h), 2), 0)
         colors = cv2.cvtColor(cv2.applyColorMap(ramp, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
+        box = (0, 0, ramp.shape[1] - 1, ramp.shape[0] - 1)
         mask = Image.new("L", (ramp.shape[1], ramp.shape[0]), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, ramp.shape[1] - 1, ramp.shape[0] - 1),
-                                               radius=ramp.shape[0] // 2, fill=255)
+        ImageDraw.Draw(mask).rounded_rectangle(box, radius=ramp.shape[0] // 2, fill=255)
         img.paste(Image.fromarray(colors), (P(bx), P(by)), mask)
-        d.rounded_rectangle((P(bx), P(by), P(bx) + ramp.shape[1] - 1, P(by) + ramp.shape[0] - 1),
-                            radius=ramp.shape[0] // 2, outline=(70, 72, 80), width=max(SS, 1))
+        d.rounded_rectangle((P(bx), P(by), P(bx) + box[2], P(by) + box[3]), radius=ramp.shape[0] // 2,
+                            outline=LINE, width=SS)
         d.text((P(bx + bar_w + gap), P(cy)), "fern", font=f, fill=TEXT, anchor="lm")
-        return right - x
-
-    def _camera_chip(self):
-        """Halbdurchsichtiges Schild „Kamera“ unten links im kleinen Kamerabild."""
-        x, y, w, h = self.thumb_box
-        size = max(15 * self.s, 9)
-        f = font("semibold", size * SS)
-        cw = int(f.getlength("Kamera") / SS + 28 * self.s)
-        ch = int(size * 1.7)
-        rgba = Image.new("RGBA", (cw * SS, ch * SS), (0, 0, 0, 0))
-        ImageDraw.Draw(rgba).rounded_rectangle((0, 0, cw * SS - 1, ch * SS - 1), radius=ch * SS // 2,
-                                               fill=(0, 0, 0, 190))
-        small = np.asarray(rgba.resize((cw, ch), Image.LANCZOS), dtype=np.float32)
-        return small[..., 2::-1].copy(), small[..., 3:] / 255.0
+        return self.right - x
 
     # ------------------------------------------------ pro Bild
     def draw(self, images, thumb=None, ms=(), badge=None, fps=None):
-        """images: ein BGR-Bild pro Panel in Panelgröße (oder None); ms: Rechenzeit je Panel mit
-        Zeitanzeige; badge: Text der Kapsel neben der ersten Zeit (z. B. „4× schneller“)."""
-        out = self.static.copy()
-        s = self.s
-        for px, img in zip(self.px, images):
+        """images: ein BGR-Bild pro Panel in Panelgröße (oder None); thumb: Kamerabild in Größe von
+        thumb_box; ms: Rechenzeit je Panel mit Zeitanzeige; badge: Zusatz unter der ersten Zeit
+        (z. B. „4× schneller“); fps: Bilder pro Sekunde."""
+        s, out = self.s, self.static.copy()
+        for x, img in zip(self.px, images):
             if img is not None:
-                paste(out, img, px, self.py)
-                round_corners(out, px, self.py, self.pw, self.ph, self.radius)
-        timed = [px for px, p in zip(self.px, self.panels) if p.timed]
-        for i, (px, value) in enumerate(zip(timed, ms)):
-            num, ascent = text_image(f"{value:.0f} ms", "bold", round(50 * s), TEXT)
-            x = px + self.pw - num.shape[1]
-            paste(out, num, x, self.cap_y + 46 * s - ascent)
-            if i == 0 and badge:
-                pill = pill_image(badge, round(19 * s), BG, OWN)
-                paste(out, pill, x - pill.shape[1] - 14 * s, self.cap_y + 28 * s - pill.shape[0] / 2)
+                paste_rounded(out, self.static, img, x, self.py, self.radius)
+        for x, panel, tag in zip(self.px, self.panels, self.tags):
+            self._name_tag(out, x, panel, tag)
+        for i, (x, value) in enumerate(zip([x for x, p in zip(self.px, self.panels) if p.timed], ms)):
+            self._time_tag(out, x, value, badge if i == 0 and badge else "pro Bild")
         if self.thumb and thumb is not None:
-            x, y, w, h = self.thumb_box
-            paste(out, thumb, x, y)
-            round_corners(out, x, y, w, h, self.radius)
-            cx, cy = x + int(8 * s), y + h - self.chip.shape[0] - int(8 * s)
-            ch, cw = self.chip.shape[:2]
-            region = out[cy:cy + ch, cx:cx + cw].astype(np.float32)
-            out[cy:cy + ch, cx:cx + cw] = (region * (1 - self.chip_alpha) + self.chip * self.chip_alpha).astype(np.uint8)
-            t, ascent = text_image("Kamera", "semibold", round(max(15 * s, 9)), TEXT, bg=(0, 0, 0))
-            # Text auf dunklem Grund: hell überblenden, damit der Kapselhintergrund durchscheint
-            ty = int(cy + ch / 2 - t.shape[0] / 2)
-            tx = int(cx + 14 * s)
-            th_, tw_ = t.shape[:2]
-            tw_ = min(tw_, out.shape[1] - tx)
-            region = out[ty:ty + th_, tx:tx + tw_]
-            np.maximum(region, t[:, :tw_], out=region)
-        if fps is not None:  # für mich: Bilder pro Sekunde klein unten rechts
-            t, ascent = text_image(f"{fps:.0f} Bilder/s", "regular", round(16 * s), FAINT)
-            paste(out, t, self.hx1 - t.shape[1], self.H - t.shape[0] - 6 * s)
+            self._camera(out, thumb)
+        if fps is not None:
+            write(out, f"{fps:.0f} Bilder/s", "text", 14 * s, self.right, self.H - 14 * s, FAINT, align="right")
         return out
 
+    def _name_layout(self, panel):
+        """Größen des Namensschilds (einmal berechnet): Schriftgrößen, Breite, Grundlinie."""
+        s, pad, gap = self.s, 22 * self.s, 31 * self.s
+        room = self.pw * (0.58 if panel.timed else 0.9)
+        t_size = fit(panel.title, "semibold", 32 * s, room)
+        u_size = fit(panel.subtitle, "text", 20 * s, room)
+        w = int(max(width(panel.title, "semibold", t_size), width(panel.subtitle, "text", u_size)) + 2 * pad)
+        h = int(GLASS_H * s)
+        base = (h - (CAP * t_size + gap)) / 2 + CAP * t_size    # Textblock senkrecht mittig
+        return dict(w=w, h=h, pad=pad, gap=gap, base=base, t_size=t_size, u_size=u_size)
 
+    def _name_tag(self, out, px, panel, tag):
+        """Namensschild oben links: wer ist das, woraus hat es gelernt?"""
+        x, y = px + self.inset, self.py + self.inset
+        g = glass(out, x, y, tag["w"], tag["h"], self.glass_r)
+        write(g, panel.title, "semibold", tag["t_size"], tag["pad"], tag["base"], TEXT)
+        write(g, panel.subtitle, "text", tag["u_size"], tag["pad"], tag["base"] + tag["gap"], ON_GLASS)
+        place(out, g, x, y, self.glass_r)
+
+    def _time_tag(self, out, px, value, second):
+        """Rechenzeit oben rechts: große Zahl, darunter „pro Bild“ bzw. „4× schneller“."""
+        s = self.s
+        pad, n_size, u_size, l_size, gap = 22 * s, 64 * s, 26 * s, 19 * s, 27 * s
+        number = f"{value:.0f}"
+        nw = text_mask(number, "numbers", round(n_size, 1))[0].shape[1]
+        uw = text_mask("ms", "medium", round(u_size, 1))[0].shape[1]
+        lw = text_mask(second, "medium", round(l_size, 1))[0].shape[1]
+        w, h = int(max(nw + 6 * s + uw, lw) + 2 * pad), int(GLASS_H * s)
+        x, y = px + self.pw - self.inset - w, self.py + self.inset
+        g = glass(out, x, y, w, h, self.glass_r)
+        base = (h - (CAP * n_size + gap)) / 2 + CAP * n_size
+        write(g, "ms", "medium", u_size, w - pad, base, ON_GLASS, align="right")
+        write(g, number, "numbers", n_size, w - pad - uw - 6 * s, base, TEXT, align="right")
+        write(g, second, "medium", l_size, w - pad, base + gap, ON_GLASS, align="right")
+        place(out, g, x, y, self.glass_r)
+
+    def _camera(self, out, thumb):
+        """Kleines Kamerabild oben rechts mit pulsierendem Live-Punkt."""
+        s = self.s
+        x, y, w, h = self.thumb_box
+        paste_rounded(out, self.static, thumb, x, y, int(THUMB_R * s))
+        ph, dot, size = int(PILL_H * s), int(round(8 * s)), 15 * s
+        pw = int(10 * s + dot + 7 * s + width("Live", "semibold", size) + 12 * s)
+        gx, gy = x + int(PILL_INSET * s), y + h - ph - int(PILL_INSET * s)
+        g = glass(out, gx, gy, pw, ph, ph // 2)
+        pulse = 0.72 + 0.28 * math.sin(time.perf_counter() * 2 * math.pi / 1.6)   # sanftes Pulsieren
+        blend(g, dot_mask(max(dot, 2)) * pulse, 10 * s, (ph - dot) / 2, LIVE)
+        write(g, "Live", "semibold", size, 10 * s + dot + 7 * s, ph / 2 + CAP * size / 2, TEXT)
+        place(out, g, gx, gy, ph // 2)
+
+
+# ---------------------------------------------------------------- Tiefe -> Farbe
 class Colorizer:
     """Nähe -> Farbbild (hell = nah). Hell/dunkel richtet sich nach dem Bild selbst (2. und 98. Perzentil);
     die Grenzen werden über die Zeit geglättet, damit das Bild nicht flackert."""
@@ -336,16 +406,3 @@ class Colorizer:
         v = np.clip((near - self.lo) / max(self.hi - self.lo, 1e-6), 0, 1)
         v = cv2.resize((v * 255).astype(np.uint8), size, interpolation=cv2.INTER_CUBIC)
         return cv2.applyColorMap(v, cv2.COLORMAP_INFERNO)
-
-
-# ---------------------------------------------------------------- Beschriftung der Bilder
-def own_panel(name, params):
-    data = OWN_DATA.get(name, f"Netz „{name}“")
-    return Panel("Mein Netz", "auf Spieldaten trainiert", f"{data} · {params}", OWN, True)
-
-
-def ref_panel(params):
-    return Panel("State of the Art", "Depth Anything V2", f"{REF_DATA} · {params}", REF, True)
-
-
-CAM_PANEL = Panel("Kamera", "das Eingabebild", "ein normales Webcam-Bild, gespiegelt", CAM, False)

@@ -2,11 +2,12 @@
 
   python live_demo.py --checkpoints rhd.pt mix.pt gta.pt --da2
 
-Auf dem Bildschirm nebeneinander: links das eigene Netz („Mein Netz – auf Spieldaten trainiert“),
-rechts Depth Anything V2 Small als Vergleich („State of the Art“), über beiden groß die Rechenzeit
-pro Bild, oben rechts klein das Kamerabild. Hell = nah, dunkel = fern. Besucher halten die Hand vor
-den Körper (sie wird heller) und dann hinter den Körper auf Hüfthöhe (dort irrt sich das eigene Netz
-oft, siehe Webcam-Test).
+Auf dem Bildschirm nebeneinander zwei große Tiefenbilder: links das eigene Netz („Mein Netz, auf
+Spieldaten trainiert“), rechts Depth Anything V2 Small als Vergleich („State of the Art“). Name und
+Rechenzeit pro Bild stehen als Milchglas-Schilder auf den Bildern, oben rechts ist klein das Kamerabild
+mit „Live“. Hell = nah, dunkel = fern. Besucher halten eine Hand vor den Körper (sie wird heller) und
+dann neben der Hüfte weit nach hinten (dort irrt sich das eigene Netz oft, siehe Webcam-Test). Wie die
+Anzeige aussieht, steht in gamedepth/display.py.
 
 Tasten (im Demo-Fenster):
   1, 2, 3 …  eigenes Netz wechseln (Reihenfolge wie bei --checkpoints)
@@ -65,10 +66,6 @@ def load_da2(model_id, device, offline):
         os.environ["HF_HUB_OFFLINE"] = "1"  # nur Zwischenspeicher, kein Internet nötig
     from transformers import AutoModelForDepthEstimation
     return AutoModelForDepthEstimation.from_pretrained(model_id).to(device).eval()
-
-
-def millions(model):
-    return f"{sum(p.numel() for p in model.parameters()) / 1e6:.0f} Mio. Parameter"
 
 
 # ---------------------------------------------------------------- Fenster
@@ -131,7 +128,7 @@ def main():
     for p in paths:
         if Path(p).exists():
             model = load_own(p, device)
-            nets.append((own_panel(Path(p).stem, millions(model)), model))
+            nets.append((own_panel(Path(p).stem), model))
             print(f"Geladen: {p} -> Taste {len(nets)}", flush=True)
         else:
             print(f"Übersprungen, Datei fehlt: {p}", flush=True)
@@ -141,7 +138,7 @@ def main():
     if args.da2:
         try:
             da2 = load_da2(args.da2_model, device, args.offline)
-            ref = ref_panel(millions(da2))
+            ref = ref_panel()
             print("Geladen: Depth Anything V2 Small -> Taste d", flush=True)
         except Exception as e:  # z. B. offline und noch nie heruntergeladen
             print(f"Depth Anything nicht geladen ({type(e).__name__}): {e}\n"
