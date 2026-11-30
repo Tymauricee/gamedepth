@@ -37,30 +37,33 @@ STEPS = {1: ("Halte eine Hand vor deinen Körper.", "Dann neben der Hüfte weit 
          2: ("Halte eine Hand vor deinen Körper.", "Dann neben der Hüfte weit nach hinten.",
              "Welches Netz merkt den Unterschied?")}
 CREDIT = "GameDepth, Maurice Tay, Hochschule Düsseldorf"
-OWN_DATA = {  # Dateiname des Netzes -> Trainingsdaten
-    "rhd": "41.000 Bilder",
-    "mix": "52.000 Bilder aus Blender und GTA V",
-    "gta": "11.000 Bilder aus GTA V",
+OWN_DATA = {  # Dateiname des Netzes -> (Zahl, Art) der Trainingsbilder
+    "rhd": ("41.000", "Spielbilder"),
+    "mix": ("52.000", "Spielbilder"),
+    "gta": ("11.000", "Bilder aus GTA V"),
 }
+REF_DATA = ("62 Mio.", "echte Fotos")   # Depth Anything V2 Small, laut Model Card
 
 
 class Panel(NamedTuple):
-    """Ein großes Bild mit Namensschild oben links."""
+    """Ein großes Bild mit Namensschild oben links und Kennzahlen darunter."""
     title: str       # z. B. „Mein Netz“
-    subtitle: str    # z. B. „auf Spieldaten trainiert, 41.000 Bilder“
+    subtitle: str    # z. B. „auf Spieldaten trainiert“
+    facts: tuple     # Kennzahlen unter dem Bild, z. B. (("41.000", "Spielbilder"), ("14 Mio.", "Parameter"))
     timed: bool      # Rechenzeit pro Bild oben rechts anzeigen
 
 
-def own_panel(name):
-    data = OWN_DATA.get(name)
-    return Panel("Mein Netz", f"auf Spieldaten trainiert, {data}" if data else "auf Spieldaten trainiert", True)
+def own_panel(name, params):
+    """params: Größe des Netzes als Text, z. B. „14 Mio.“."""
+    data = OWN_DATA.get(name, ("", f"Netz „{name}“"))
+    return Panel("Mein Netz", "auf Spieldaten trainiert", (data, (params, "Parameter")), True)
 
 
-def ref_panel():
-    return Panel("State of the Art", "Depth Anything V2, 62 Mio. echte Fotos", True)
+def ref_panel(params):
+    return Panel("State of the Art", "Depth Anything V2", (REF_DATA, (params, "Parameter")), True)
 
 
-CAM_PANEL = Panel("Kamerabild", "das sieht die Kamera", False)
+CAM_PANEL = Panel("Kamerabild", "das sieht die Kamera", (), False)
 
 # ---------------------------------------------------------------- Farben (RGB)
 INK = (14, 11, 21)              # Hintergrund: das ferne Ende der Farbskala
@@ -75,7 +78,7 @@ LIVE = (255, 77, 94)            # roter Live-Punkt
 # ---------------------------------------------------------------- Maße (Pixel bei 1920 × 1080)
 ASPECT = 5 / 4                  # Seitenverhältnis der Bilder (wie die Netz-Eingabe 320 × 256)
 MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 72, 56, 46
-HEAD, GAP_HEAD, GAP_FOOT, FOOT, GAP = 116, 34, 30, 40, 28
+HEAD, GAP_HEAD, FACTS, GAP_FOOT, FOOT, GAP = 116, 34, 46, 34, 40, 28   # FACTS: Zeile unter den Bildern
 RADIUS, INSET, GLASS_R, GLASS_H = 32, 16, 16, 104   # Bildecke = Abstand + Schildecke (konzentrisch)
 THUMB_R, PILL_INSET, PILL_H = 20, 7, 26             # Kamerabild: 20 = 7 + 13 (halbe Kapselhöhe)
 CAP = 0.72                      # Höhe von Großbuchstaben und Ziffern im Verhältnis zur Schriftgröße
@@ -226,7 +229,7 @@ class Screen:
         s = self.s = min(self.W / 1920, self.H / 1080)   # Maßstab gegenüber 1920 × 1080
         n = len(panels)
         avail_w = self.W - 2 * MARGIN_X * s
-        avail_h = self.H - (MARGIN_TOP + MARGIN_BOTTOM + HEAD + GAP_HEAD + GAP_FOOT + FOOT) * s
+        avail_h = self.H - (MARGIN_TOP + MARGIN_BOTTOM + HEAD + GAP_HEAD + FACTS + GAP_FOOT + FOOT) * s
         pw = min((avail_w - (n - 1) * GAP * s) / n, avail_h * ASPECT)
         self.pw, self.ph = int(pw), int(pw / ASPECT)
         block_w = n * self.pw + (n - 1) * GAP * s
@@ -234,10 +237,11 @@ class Screen:
         frame_w = max(block_w, 0.82 * avail_w)          # Kopf und Fuß breiter, wenn nur ein Bild da ist
         self.left = int((self.W - frame_w) / 2)
         self.right = self.left + int(frame_w)
-        total = (HEAD + GAP_HEAD + GAP_FOOT + FOOT) * s + self.ph
+        total = (HEAD + GAP_HEAD + FACTS + GAP_FOOT + FOOT) * s + self.ph
         self.top = int(MARGIN_TOP * s + max(0, (self.H - (MARGIN_TOP + MARGIN_BOTTOM) * s - total) / 2))
         self.py = int(self.top + (HEAD + GAP_HEAD) * s)
-        self.foot_y = self.py + self.ph + GAP_FOOT * s + FOOT * s / 2   # Mitte der Fußzeile
+        self.facts_y = self.py + self.ph + 33 * s                       # Grundlinie der Kennzahlen
+        self.foot_y = self.py + self.ph + (FACTS + GAP_FOOT + FOOT / 2) * s   # Mitte der Fußzeile
         self.radius, self.inset, self.glass_r = int(RADIUS * s), int(INSET * s), int(GLASS_R * s)
         # Kamerabild: oben bündig mit den Großbuchstaben der Frage, unten mit dem Kopfbereich
         ty = int(self.top + (TITLE_BASE - CAP * TITLE_SIZE) * s)
@@ -272,6 +276,24 @@ class Screen:
         for x, y, w, h, r in boxes:
             d.rounded_rectangle((P(x - 1), P(y - 1), P(x + w + 1) - 1, P(y + h + 1) - 1), radius=P(r + 1),
                                 fill=TILE, outline=LINE, width=SS)
+
+        # Kennzahlen unter jedem Bild, in festen Spalten (links und rechts direkt vergleichbar)
+        v_size, l_size, gap_vl, gap_col = 22 * s, 19 * s, 7 * s, 44 * s
+        cols = max((len(p.facts) for p in self.panels), default=0)
+        col_w = [max((width(p.facts[c][0], "semibold", v_size) + gap_vl + width(p.facts[c][1], "text", l_size)
+                      for p in self.panels if len(p.facts) > c), default=0) for c in range(cols)]
+        for x0, panel in zip(self.px, self.panels):
+            x = x0 + 4 * s
+            for c, (value, label) in enumerate(panel.facts):
+                if value:
+                    text(x, self.facts_y, value, "semibold", v_size, TEXT)
+                lx = x + (width(value, "semibold", v_size) + gap_vl if value else 0)
+                text(lx, self.facts_y, label, "text", l_size, MUTED)
+                x += col_w[c] + gap_col
+
+        # feine Linie trennt „was du siehst“ (Bilder, Kennzahlen) von „was du tun kannst“ (Anleitung)
+        y = self.py + self.ph + (FACTS + GAP_FOOT / 2) * s
+        d.line((P(self.left), P(y), P(self.right), P(y)), fill=LINE, width=SS)
 
         # Fuß: drei Schritte links, Farbskala rechts
         legend_w = self._legend(img, d, P)

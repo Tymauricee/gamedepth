@@ -68,6 +68,11 @@ def load_da2(model_id, device, offline):
     return AutoModelForDepthEstimation.from_pretrained(model_id).to(device).eval()
 
 
+def millions(model):
+    """Größe eines Netzes für die Anzeige, z. B. „14 Mio.“ (14,4 Mio. Parameter)."""
+    return f"{sum(p.numel() for p in model.parameters()) / 1e6:.0f} Mio."
+
+
 # ---------------------------------------------------------------- Fenster
 def window_size(win):
     """Größe der Bildfläche im Fenster (im Vollbild: Bildschirmgröße) oder None."""
@@ -128,7 +133,7 @@ def main():
     for p in paths:
         if Path(p).exists():
             model = load_own(p, device)
-            nets.append((own_panel(Path(p).stem), model))
+            nets.append((own_panel(Path(p).stem, millions(model)), model))
             print(f"Geladen: {p} -> Taste {len(nets)}", flush=True)
         else:
             print(f"Übersprungen, Datei fehlt: {p}", flush=True)
@@ -138,7 +143,7 @@ def main():
     if args.da2:
         try:
             da2 = load_da2(args.da2_model, device, args.offline)
-            ref = ref_panel()
+            ref = ref_panel(millions(da2))
             print("Geladen: Depth Anything V2 Small -> Taste d", flush=True)
         except Exception as e:  # z. B. offline und noch nie heruntergeladen
             print(f"Depth Anything nicht geladen ({type(e).__name__}): {e}\n"
