@@ -2,116 +2,40 @@
 
   python live_demo.py --checkpoints rhd.pt mix.pt gta.pt --da2
 
-Nebeneinander: Kamerabild, Schätzung des eigenen Netzes und (mit --da2) Depth Anything V2
-Small zum Vergleich. Hell = nah, dunkel = fern. Besucher sollen die Hand vor den Körper
-halten (wird hell) und dann hinter sich auf Hüfthöhe (dort irrt sich das eigene Netz oft,
-siehe Webcam-Test).
+Auf dem Bildschirm nebeneinander: links das eigene Netz („Mein Netz – auf Spieldaten trainiert“),
+rechts Depth Anything V2 Small als Vergleich („State of the Art“), über beiden groß die Rechenzeit
+pro Bild, oben rechts klein das Kamerabild. Hell = nah, dunkel = fern. Besucher halten die Hand vor
+den Körper (sie wird heller) und dann hinter den Körper auf Hüfthöhe (dort irrt sich das eigene Netz
+oft, siehe Webcam-Test).
 
 Tasten (im Demo-Fenster):
   1, 2, 3 …  eigenes Netz wechseln (Reihenfolge wie bei --checkpoints)
-  d          Depth Anything ein/aus
-  k          Kamerabild ein/aus (ohne Kamerabild füllen die Tiefenbilder den Bildschirm besser)
+  d          Depth Anything ein/aus (ohne: Kamerabild groß neben dem eigenen Netz)
+  k          Kamerabild ein/aus
   f          Vollbild ein/aus
-  s          Bildschirmfoto speichern
+  s          Bildschirmfoto speichern (demo_<Datum>_<Uhrzeit>.png)
   q / Esc    beenden (oder Fenster schließen)
 
-Oben rechts: Bilder/s insgesamt und die Rechenzeit pro Bild. Ist die Rechenzeit viel kleiner als
-1000 / Bilder/s, wartet die Demo auf die Kamera -> camera_test.py zeigt die schnellste Einstellung.
+Die Anzeige wird immer in der Größe des Fensters bzw. Bildschirms gezeichnet, dadurch wird nichts
+verzerrt. Ganz unten rechts stehen klein die Bilder pro Sekunde: Sie werden meist von der Kamera
+begrenzt, nicht von den Netzen (siehe camera_test.py).
 
---offline lädt Depth Anything nur aus dem Zwischenspeicher (vorher einmal mit Internet
-starten), damit die Demo ohne Netz auf der KI-CON nicht hängt.
+--offline lädt Depth Anything nur aus dem Zwischenspeicher (vorher einmal mit Internet starten),
+damit die Demo ohne Netz auf der KI-CON nicht hängt.
 """
 import argparse
 import os
 import time
 from collections import deque
-from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
-from PIL import Image, ImageDraw, ImageFont
 
 from gamedepth.data import IMAGENET_MEAN, IMAGENET_STD
+from gamedepth.display import ASPECT, CAM_PANEL, Colorizer, Screen, own_panel, ref_panel
 from gamedepth.model import DepthUNet
-
-PANEL_W, PANEL_H = 480, 384          # Anzeigegröße je Bild (5:4, wie die Netz-Eingabe)
-ASPECT = PANEL_W / PANEL_H
-BG, FG, GREY = (24, 24, 24), (240, 240, 240), (170, 170, 170)
-NAMES = {"rhd": "RHD-Netz (Blender)", "mix": "Mischnetz (30 % GTA)", "gta": "GTA-Netz"}
-FONTS = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
-         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"]
-
-
-# ---------------------------------------------------------------- Anzeige
-@lru_cache(maxsize=8)
-def font(size):
-    for path in FONTS:
-        if Path(path).exists():
-            return ImageFont.truetype(path, size)
-    return ImageFont.load_default(size=size)
-
-
-def bar(width, height, items):
-    """Leiste mit Text (mit Umlauten, deshalb über Pillow). items: (x, text, Größe, Farbe RGB)."""
-    img = Image.new("RGB", (width, height), BG)
-    draw = ImageDraw.Draw(img)
-    for x, text, size, color in items:
-        f = font(size)
-        top, bottom = f.getbbox("ÄgHy")[1], f.getbbox("ÄgHy")[3]
-        if x < 0:  # rechtsbündig
-            x = width + x - draw.textlength(text, font=f)
-        draw.text((x, (height - (bottom - top)) / 2 - top), text, font=f, fill=color)
-    return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
-
-
-@lru_cache(maxsize=4)
-def legend(width):
-    """Farbskala und Aufforderung an Besucher (ändert sich nie, deshalb zwischengespeichert)."""
-    big = width >= 1400
-    out = np.vstack([
-        bar(width, 44, [(250, "Probier's aus: Halte die Hand vor deinen Körper – und dann hinter dich auf Hüfthöhe.",
-                         20 if big else 14, FG)]),
-        bar(width, 26, [(250, "1/2/3 Netz · D Depth Anything · K Kamerabild · F Vollbild · S Foto · Q Ende",
-                         14 if big else 12, GREY)]),
-    ])
-    ramp = np.linspace(255, 0, 200).astype(np.uint8)[None].repeat(18, 0)  # links hell = nah
-    out[12:30, 20:220] = cv2.applyColorMap(ramp, cv2.COLORMAP_INFERNO)
-    out[34:52, 20:220] = bar(200, 18, [(0, "nah", 13, FG), (-1, "fern", 13, FG)])
-    return out
-
-
-@lru_cache(maxsize=64)
-def title(width, fps, ms_compute):
-    return bar(width, 56, [(16, "GameDepth – Tiefe aus einem einzigen Kamerabild, gelernt nur aus Spieldaten",
-                            24 if width >= 1400 else 17, FG),
-                           (-16, f"{fps:4.1f} Bilder/s · Rechnen {ms_compute:.0f} ms", 15, GREY)])
-
-
-@lru_cache(maxsize=64)
-def header(width, labels):
-    return bar(width, 36, [(i * PANEL_W + 12, text, 17, FG) for i, text in enumerate(labels)])
-
-
-class Colorizer:
-    """Nähe -> Farbe. Hell/dunkel richtet sich nach dem Bild selbst (2. und 98. Perzentil); die
-    Grenzen werden über die Zeit geglättet, damit das Bild nicht flackert."""
-
-    def __init__(self, alpha=0.2):
-        self.lo = self.hi = None
-        self.alpha = alpha
-
-    def __call__(self, near):
-        lo, hi = np.percentile(near, 2), np.percentile(near, 98)
-        if self.lo is None:
-            self.lo, self.hi = lo, hi
-        else:
-            self.lo += self.alpha * (lo - self.lo)
-            self.hi += self.alpha * (hi - self.hi)
-        v = np.clip((near - self.lo) / max(self.hi - self.lo, 1e-6), 0, 1)
-        img = cv2.applyColorMap((v * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
-        return cv2.resize(img, (PANEL_W, PANEL_H), interpolation=cv2.INTER_LINEAR)
 
 
 # ---------------------------------------------------------------- Modelle
@@ -120,7 +44,7 @@ def to_tensor(rgb):
     return torch.from_numpy(x.transpose(2, 0, 1)[None].copy())
 
 
-def crop_to_panel(frame):
+def crop_to_aspect(frame):
     """Mitte des Kamerabilds auf das Seitenverhältnis 5:4 zuschneiden (keine Verzerrung)."""
     h, w = frame.shape[:2]
     if w / h > ASPECT:
@@ -143,21 +67,28 @@ def load_da2(model_id, device, offline):
     return AutoModelForDepthEstimation.from_pretrained(model_id).to(device).eval()
 
 
-def fit_to_window(win, view):
-    """OpenCV zieht das Bild im Vollbild auf die ganze Bildschirmfläche und verzerrt es.
-    Deshalb wird es vorher mit dunklen Rändern auf das Seitenverhältnis des Bildschirms gebracht."""
+def millions(model):
+    return f"{sum(p.numel() for p in model.parameters()) / 1e6:.0f} Mio. Parameter"
+
+
+# ---------------------------------------------------------------- Fenster
+def window_size(win):
+    """Größe der Bildfläche im Fenster (im Vollbild: Bildschirmgröße) oder None."""
     try:
-        _, _, ww, wh = cv2.getWindowImageRect(win)
+        _, _, w, h = cv2.getWindowImageRect(win)
     except (cv2.error, AttributeError):
-        return view
-    h, w = view.shape[:2]
-    if ww <= 0 or wh <= 0 or abs(w / h - ww / wh) < 0.01:
-        return view
-    if w / h > ww / wh:  # Bild breiter als Fenster: oben und unten auffüllen
-        pad = int(round(w * wh / ww)) - h
-        return cv2.copyMakeBorder(view, pad // 2, pad - pad // 2, 0, 0, cv2.BORDER_CONSTANT, value=BG)
-    pad = int(round(h * ww / wh)) - w
-    return cv2.copyMakeBorder(view, 0, 0, pad // 2, pad - pad // 2, cv2.BORDER_CONSTANT, value=BG)
+        return None
+    return (w, h) if w >= 320 and h >= 200 else None
+
+
+def canvas_size(size, full):
+    """Gezeichnet wird in Fenstergröße, höchstens 1920 × 1200 (größer kostet nur Zeit, OpenCV vergrößert
+    dann gleichmäßig). Ohne Angabe vom Fenster: 1920 × 1080 im Vollbild, sonst 1280 × 720."""
+    if size is None:
+        return (1920, 1080) if full else (1280, 720)
+    w, h = size
+    scale = min(1.0, 1920 / w, 1200 / h)
+    return int(w * scale), int(h * scale)
 
 
 def window_open(win):
@@ -196,19 +127,21 @@ def main():
     print(f"Gerät: {device}{gpu}", flush=True)
 
     paths = ([args.checkpoint] if args.checkpoint else []) + args.checkpoints
-    nets = []
+    nets = []  # (Panel-Beschriftung, Netz)
     for p in paths:
         if Path(p).exists():
-            nets.append((NAMES.get(Path(p).stem, Path(p).stem), load_own(p, device)))
+            model = load_own(p, device)
+            nets.append((own_panel(Path(p).stem, millions(model)), model))
             print(f"Geladen: {p} -> Taste {len(nets)}", flush=True)
         else:
             print(f"Übersprungen, Datei fehlt: {p}", flush=True)
     if not nets:
         raise SystemExit("Kein eigenes Netz gefunden. Beispiel: python live_demo.py --checkpoints rhd.pt --da2")
-    da2 = None
+    da2 = ref = None
     if args.da2:
         try:
             da2 = load_da2(args.da2_model, device, args.offline)
+            ref = ref_panel(millions(da2))
             print("Geladen: Depth Anything V2 Small -> Taste d", flush=True)
         except Exception as e:  # z. B. offline und noch nie heruntergeladen
             print(f"Depth Anything nicht geladen ({type(e).__name__}): {e}\n"
@@ -231,20 +164,26 @@ def main():
     print(f"Kamera: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}, "
           f"meldet {cap.get(cv2.CAP_PROP_FPS):.0f} Bilder/s (Schnittstelle {args.backend}"
           f"{', MJPG' if args.mjpg else ''})", flush=True)
+    print("Tasten: 1/2/3 Netz · D Depth Anything · K Kamerabild · F Vollbild · S Bildschirmfoto · Q Ende",
+          flush=True)
+
     win = "GameDepth Live-Demo"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     full = args.fullscreen
     if full:
         cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    else:
+        cv2.resizeWindow(win, 1280, 720)
 
     active, show_da2, show_cam = 0, da2 is not None, True
     half = device == "cuda" and not args.da2_fp32  # 16-Bit-Zahlen: schneller auf der Grafikkarte
-    shown_labels, shown_fps, next_update, last_size = None, (0.0, 0), 0.0, None
+    screen, size, next_size_check = None, canvas_size(None, full), 0.0
+    shown = ((), None, None)          # Zahlen auf dem Bildschirm, nur 2-mal pro Sekunde erneuert
+    next_update = 0.0
     color_own, color_da2 = Colorizer(), Colorizer()
     # Zeiten als Median der letzten 30 Bilder; die ersten Bilder nach dem Start (Grafikkarte wärmt sich auf,
     # einmaliges Laden) zählen nicht mit, sonst wirken die Zahlen anfangs viel schlechter
-    t_own, t_da2, t_frame, t_comp = (deque(maxlen=30) for _ in range(4))
-    ms_own = ms_da2 = fps = ms_comp = 0.0
+    t_own, t_da2, t_frame = (deque(maxlen=30) for _ in range(3))
     frame_no, warmup = 0, 10
     last = time.perf_counter()
     with torch.no_grad():
@@ -253,24 +192,28 @@ def main():
             if not ok:
                 print("Kamera liefert kein Bild mehr.", flush=True)
                 break
-            t_start = time.perf_counter()  # ab hier Rechnen, vorher Warten auf die Kamera
-            frame = crop_to_panel(cv2.flip(frame, 1))  # wie ein Spiegel
+            now = time.perf_counter()
+            if now >= next_size_check:  # Fenstergröße geändert (oder Vollbild)? Dann neu aufbauen
+                size, next_size_check = canvas_size(window_size(win), full), now + 0.5
+            with_da2 = show_da2 and da2 is not None
+            panels = [nets[active][0], ref] if with_da2 else ([CAM_PANEL] if show_cam else []) + [nets[active][0]]
+            thumb = with_da2 and show_cam
+            if screen is None or (screen.W, screen.H) != size or screen.panels != panels or screen.thumb != thumb:
+                screen = Screen(size, panels, thumb)
+            panel_size = (screen.pw, screen.ph)
+
+            frame = crop_to_aspect(cv2.flip(frame, 1))  # wie ein Spiegel
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            frame_no += 1
 
             t = time.perf_counter()
             x = to_tensor(cv2.resize(rgb, (args.width, args.height), interpolation=cv2.INTER_AREA)).to(device)
             near = np.exp(-nets[active][1](x)[0, 0].float().cpu().numpy())  # 1/Tiefe: groß = nah
-            frame_no += 1
             if frame_no > warmup:
                 t_own.append((time.perf_counter() - t) * 1000)
-                ms_own = float(np.median(t_own))
-            panels = [color_own(near)]
-            labels = [f"GameDepth: {nets[active][0]} · {ms_own:.0f} ms"]
-            if show_cam:
-                panels.insert(0, cv2.resize(frame, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA))
-                labels.insert(0, "Kamera")
+            images = [color_own(near, panel_size)]
 
-            if show_da2:
+            if with_da2:
                 t = time.perf_counter()
                 x = to_tensor(cv2.resize(rgb, (da2_w, da2_h), interpolation=cv2.INTER_AREA)).to(device)
                 with torch.autocast("cuda", dtype=torch.float16, enabled=half):
@@ -281,49 +224,52 @@ def main():
                     continue
                 if frame_no > warmup:
                     t_da2.append((time.perf_counter() - t) * 1000)
-                    ms_da2 = float(np.median(t_da2))
-                panels.append(color_da2(disp))
-                labels.append(f"Depth Anything V2 Small · {ms_da2:.0f} ms")
+                images.append(color_da2(disp, panel_size))
+            elif show_cam:
+                images.insert(0, cv2.resize(frame, panel_size, interpolation=cv2.INTER_AREA))
+            small = None
+            if thumb:
+                x, y, w, h = screen.thumb_box
+                small = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
 
             now = time.perf_counter()
             if frame_no > warmup:
                 t_frame.append(now - last)
-                fps = 1 / max(float(np.median(t_frame)), 1e-6)
-                t_comp.append((now - t_start) * 1000)
-                ms_comp = float(np.median(t_comp))
             last = now
-            if now >= next_update or len(labels) != len(shown_labels or ()):  # Zahlen nur 2-mal pro Sekunde
-                shown_labels, shown_fps, next_update = tuple(labels), (round(fps, 1), round(ms_comp)), now + 0.5
-            width = PANEL_W * len(panels)
-            view = np.vstack([title(width, *shown_fps), header(width, shown_labels), np.hstack(panels), legend(width)])
-            if full:
-                view_shown = fit_to_window(win, view)
-            else:  # Fenstergröße an das Bild anpassen, damit nichts verzerrt wird
-                if view.shape[:2] != last_size:
-                    cv2.resizeWindow(win, view.shape[1], view.shape[0])
-                    last_size = view.shape[:2]
-                view_shown = view
-            cv2.imshow(win, view_shown)
+            if now >= next_update:  # Zahlen nur 2-mal pro Sekunde erneuern, sonst sind sie kaum lesbar
+                ms = [float(np.median(t_own))] if t_own else []
+                if with_da2 and t_da2:
+                    ms.append(float(np.median(t_da2)))
+                badge = None
+                if len(ms) == 2 and ms[0] > 0 and ms[1] / ms[0] >= 1.5:
+                    badge = f"{ms[1] / ms[0]:.0f}× schneller"
+                fps = 1 / max(float(np.median(t_frame)), 1e-6) if t_frame else None
+                shown, next_update = (ms, badge, fps), now + 0.5
+            ms, badge, fps = shown
+            view = screen.draw(images, small, ms if len(ms) == len([p for p in panels if p.timed]) else (),
+                               badge, fps)
+            cv2.imshow(win, view)
 
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), ord("Q"), 27) or not window_open(win):
                 break
             if ord("1") <= key < ord("1") + len(nets):
                 active = key - ord("1")
-                color_own, next_update = Colorizer(), 0.0  # neuen Namen sofort anzeigen
+                color_own, next_update = Colorizer(), 0.0
                 t_own.clear()
             elif key in (ord("d"), ord("D")) and da2 is not None:
                 show_da2 = not show_da2
+                color_da2, next_update = Colorizer(), 0.0
                 t_da2.clear()
                 t_frame.clear()
             elif key in (ord("k"), ord("K")):
-                show_cam = not show_cam  # ohne Kamerabild werden die Tiefenbilder im Vollbild größer
+                show_cam = not show_cam
                 t_frame.clear()
             elif key in (ord("f"), ord("F")):
                 full = not full
                 cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN,
                                       cv2.WINDOW_FULLSCREEN if full else cv2.WINDOW_NORMAL)
-                last_size = None  # nach dem Verlassen des Vollbilds Fenstergröße neu setzen
+                next_size_check = 0.0  # neue Fenstergröße sofort übernehmen
             elif key in (ord("s"), ord("S")):
                 name = f"demo_{time.strftime('%Y%m%d_%H%M%S')}.png"
                 cv2.imwrite(name, view)

@@ -21,11 +21,12 @@ gamedepth/data.py      Datensätze laden, Augmentierung
 gamedepth/model.py     U-Net mit ResNet-18-Encoder (14,4 Mio. Parameter)
 gamedepth/losses.py    skaleninvarianter Log-Verlust + Kanten-Term
 gamedepth/metrics.py   AbsRel, RMSE, δ1 und Handtest
+gamedepth/display.py   Aussehen der Live-Demo (Beschriftung, Farbskala, Anleitung)
 train.py               Training
 evaluate.py            Auswertung eines Netzes mit Beispielbildern
 analyze.py             Vergleich mit Depth Anything V2 und Test „unten im Bild = näher“
 check_data.py          Datensatz vor dem Training prüfen
-live_demo.py           Live-Demo: Kamera, eigenes Netz und Depth Anything nebeneinander
+live_demo.py           Live-Demo: eigenes Netz und Depth Anything nebeneinander, mit Rechenzeit
 start_demo.bat         Live-Demo unter Windows per Doppelklick starten
 camera_test.py         misst, wie viele Bilder/s die Webcam bei welcher Einstellung liefert
 webcam_test.py         Test mit echten Webcam-Fotos (Hand vorne/hinten)
@@ -81,9 +82,9 @@ python live_demo.py --checkpoints rhd.pt mix.pt gta.pt --da2
 
 Unter Windows startet ein Doppelklick auf `start_demo.bat` dasselbe im Vollbild (Netze als `rhd.pt`, `mix.pt`, `gta.pt` im Ordner; fehlende werden übersprungen).
 
-Nebeneinander: Kamerabild, Schätzung des eigenen Netzes und Depth Anything V2 Small zum Vergleich (hell = nah). Über jedem Bild steht die Rechenzeit pro Bild. Besucher halten die Hand vor den Körper (wird hell) und dann hinter sich auf Hüfthöhe – dort irrt sich das eigene Netz oft, Depth Anything nicht (siehe Ergebnisse).
+Die Anzeige ist für Besucher ohne Vorwissen gemacht: links „Mein Netz – auf Spieldaten trainiert“, rechts „State of the Art – Depth Anything V2“, über beiden groß die Rechenzeit pro Bild (beim eigenen Netz mit „… × schneller“). Oben stehen die Frage „Wie weit ist deine Hand weg?“, die Farbskala (hell = nah, dunkel = fern) und klein das Kamerabild, unten die Anleitung in zwei Schritten. Besucher halten die Hand vor den Körper (sie wird heller) und dann hinter den Körper auf Hüfthöhe – dort irrt sich das eigene Netz oft, Depth Anything nicht (siehe Ergebnisse). Gezeichnet wird immer in Fenster- bzw. Bildschirmgröße, dadurch wird nichts verzerrt; ganz unten rechts stehen klein die Bilder pro Sekunde.
 
-Tasten: `1`/`2`/`3` eigenes Netz wechseln, `d` Depth Anything ein/aus, `k` Kamerabild ein/aus (ohne füllen die Tiefenbilder den Bildschirm besser), `f` Vollbild (ohne Verzerrung), `s` Bildschirmfoto, `q` oder `Esc` beenden. `--offline` lädt Depth Anything nur aus dem Zwischenspeicher (einmal vorher mit Internet starten). Eine externe USB-Webcam wählt man mit `--camera 1`.
+Tasten: `1`/`2`/`3` eigenes Netz wechseln, `d` Depth Anything ein/aus (dann steht das Kamerabild groß neben dem eigenen Netz), `k` Kamerabild ein/aus, `f` Vollbild, `s` Bildschirmfoto, `q` oder `Esc` beenden. `--offline` lädt Depth Anything nur aus dem Zwischenspeicher (einmal vorher mit Internet starten). Eine externe USB-Webcam wählt man mit `--camera 1`.
 
 ## Test mit echten Fotos
 
