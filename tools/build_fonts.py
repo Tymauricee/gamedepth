@@ -25,7 +25,8 @@ CUTS = {  # Dateiname: (Breite, Stärke, Tabellenziffern)
     "GameDepthSans-WideSemiBold.ttf": (112, 600, False),
     "GameDepthSans-Numbers.ttf": (88, 560, True),
 }
-TEXT = "".join(chr(c) for c in range(0x20, 0x7F)) + "".join(chr(c) for c in range(0xA0, 0x100)) + "–—‘’‚“”„…•·×→●"
+TEXT = ("".join(chr(c) for c in range(0x20, 0x7F)) + "".join(chr(c) for c in range(0xA0, 0x100))
+        + "–—‘’‚“”„…•·×→←↑↓●−∑ŷ≈≤≥₁₂")  # dazu Zeichen für Formeln (Poster)
 
 
 def freeze_tabular_figures(font):
